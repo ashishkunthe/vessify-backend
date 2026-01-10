@@ -108,14 +108,12 @@ route.post("/transactions/extract", authMiddleware as any, async (req, res) => {
   try {
     const { userId, orgId } = req as requestExtended;
 
-    // 1️⃣ Validate input
     if (!req.body || typeof req.body.text !== "string") {
       return res.status(400).json({ message: "text is required" });
     }
 
     const rawText = req.body.text.trim();
 
-    // Normalize ONCE (for detection only)
     const normalized = rawText
       .toLowerCase()
       .replace(/\r?\n/g, " ")
@@ -123,10 +121,6 @@ route.post("/transactions/extract", authMiddleware as any, async (req, res) => {
       .replace(/,/g, "")
       .replace(/\s+/g, " ")
       .trim();
-
-    /* =========================
-       2️⃣ AMOUNT (MANDATORY)
-       ========================= */
 
     const labeledAmount = rawText.match(/amount[:\s]*(-?\d+(\.\d{1,2})?)/i);
     const rupeeAmount = rawText.match(/₹\s?(\d+(\.\d{1,2})?)/i);
@@ -146,10 +140,6 @@ route.post("/transactions/extract", authMiddleware as any, async (req, res) => {
       amount = Math.abs(amount);
     }
 
-    /* =========================
-       3️⃣ DATE (OPTIONAL)
-       ========================= */
-
     let date: Date | null = null;
 
     const isoDate = rawText.match(/\d{4}-\d{2}-\d{2}/);
@@ -165,19 +155,14 @@ route.post("/transactions/extract", authMiddleware as any, async (req, res) => {
       date = new Date(wordDate[0]);
     }
 
-    /* =========================
-       4️⃣ DESCRIPTION (SAFE)
-       ========================= */
-
+    //  description
     let description = "unknown transaction";
 
     const descLine = rawText.match(/description[:\s]*(.+)/i);
 
     if (descLine) {
-      // Sample 1
       description = descLine[1].trim();
     } else {
-      // Sample 2 & 3
       description = rawText
         // remove dates
         .replace(/\d{4}-\d{2}-\d{2}/g, "")
@@ -201,17 +186,9 @@ route.post("/transactions/extract", authMiddleware as any, async (req, res) => {
         .trim();
     }
 
-    /* =========================
-       5️⃣ CURRENCY
-       ========================= */
-
     const currency = rawText.includes("₹") ? "INR" : "INR";
 
-    /* =========================
-       6️⃣ CONFIDENCE
-       ========================= */
-
-    let confidence = 0.4; // amount always exists
+    let confidence = 0.4;
     if (date) confidence += 0.25;
     if (description && description !== "unknown transaction")
       confidence += 0.25;
@@ -220,9 +197,7 @@ route.post("/transactions/extract", authMiddleware as any, async (req, res) => {
 
     confidence = Math.min(confidence, 1);
 
-    /* =========================
-       7️⃣ SAVE
-       ========================= */
+    // save
 
     const transaction = await prisma.transaction.create({
       data: {
