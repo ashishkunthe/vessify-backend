@@ -108,25 +108,25 @@ route.post("/transactions/extract", authMiddleware as any, async (req, res) => {
   try {
     const { userId, orgId } = req as requestExtended;
 
+    // 1️⃣ Validate input
     if (!req.body || typeof req.body.text !== "string") {
       return res.status(400).json({ message: "text is required" });
     }
 
     const rawText = req.body.text.trim();
+
+    // Normalize ONCE (for detection only)
     const normalized = rawText
       .toLowerCase()
+      .replace(/\r?\n/g, " ")
       .replace(/→/g, " ")
       .replace(/,/g, "")
-      .replace(/\s+/g, " ");
+      .replace(/\s+/g, " ")
+      .trim();
 
-    // AMOUNT
-
-    // Priority order:
-    // 1. "Amount: -420.00"
-    // 2. "₹1,250.00"
-    // 3. generic number near Dr / debited
-
-    let amount: number | null = null;
+    /* =========================
+       2️⃣ AMOUNT (MANDATORY)
+       ========================= */
 
     const labeledAmount = rawText.match(/amount[:\s]*(-?\d+(\.\d{1,2})?)/i);
     const rupeeAmount = rawText.match(/₹\s?(\d+(\.\d{1,2})?)/i);
@@ -137,16 +137,18 @@ route.post("/transactions/extract", authMiddleware as any, async (req, res) => {
       return res.status(400).json({ message: "amount not found" });
     }
 
-    amount = parseFloat(amountStr);
+    let amount = parseFloat(amountStr);
 
     // Debit / Credit detection
-    if (/-|\bdr\b|\bdebited\b/i.test(normalized)) {
+    if (/-|\bdr\b|\bdebited\b|\bcredited\b/i.test(normalized)) {
       amount = -Math.abs(amount);
     } else {
       amount = Math.abs(amount);
     }
 
-    //   DATE
+    /* =========================
+       3️⃣ DATE (OPTIONAL)
+       ========================= */
 
     let date: Date | null = null;
 
@@ -163,27 +165,53 @@ route.post("/transactions/extract", authMiddleware as any, async (req, res) => {
       date = new Date(wordDate[0]);
     }
 
-    //   DESCRIPTION
+    /* =========================
+       4️⃣ DESCRIPTION (SAFE)
+       ========================= */
 
     let description = "unknown transaction";
 
     const descLine = rawText.match(/description[:\s]*(.+)/i);
+
     if (descLine) {
+      // Sample 1
       description = descLine[1].trim();
     } else {
+      // Sample 2 & 3
       description = rawText
-        .replace(/\d{4}-\d{2}-\d{2}/, "")
-        .replace(/\d{2}\/\d{2}\/\d{4}/, "")
+        // remove dates
+        .replace(/\d{4}-\d{2}-\d{2}/g, "")
+        .replace(/\d{2}\/\d{2}\/\d{4}/g, "")
+        .replace(/\d{1,2}\s[a-zA-Z]{3}\s\d{4}/g, "")
+
+        // remove amount
         .replace(/₹\s?\d+(\.\d{1,2})?/gi, "")
-        .replace(/\bdr\b|\bdebited\b/gi, "")
-        .replace(/bal|balance|available|txn\d+/gi, "")
-        .replace(/\d+(\.\d{1,2})?/g, "")
+
+        // remove debit/credit words
+        .replace(/\bdr\b|\bdebited\b|\bcredited\b/gi, "")
+
+        // remove balance noise
+        .replace(/\bbal\b|\bbalance\b|\bavailable\b/gi, "")
+
+        // remove txn prefix only
+        .replace(/\btxn\d+\b/gi, "")
+
+        // clean spacing
+        .replace(/\s+/g, " ")
         .trim();
     }
 
+    /* =========================
+       5️⃣ CURRENCY
+       ========================= */
+
     const currency = rawText.includes("₹") ? "INR" : "INR";
 
-    let confidence = 0.4;
+    /* =========================
+       6️⃣ CONFIDENCE
+       ========================= */
+
+    let confidence = 0.4; // amount always exists
     if (date) confidence += 0.25;
     if (description && description !== "unknown transaction")
       confidence += 0.25;
@@ -191,6 +219,10 @@ route.post("/transactions/extract", authMiddleware as any, async (req, res) => {
       confidence += 0.1;
 
     confidence = Math.min(confidence, 1);
+
+    /* =========================
+       7️⃣ SAVE
+       ========================= */
 
     const transaction = await prisma.transaction.create({
       data: {
